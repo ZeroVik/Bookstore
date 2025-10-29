@@ -6,6 +6,7 @@ from app.routes import admin_products
 import os
 
 
+
 app = FastAPI(title="Bookstore Backend")
 # Serve uploaded files (public/)
 if not os.path.exists("public/uploads/books"):

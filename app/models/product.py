@@ -15,3 +15,4 @@ class Product(Base):
     type = Column(String, nullable=False, default="general")  # e.g. book, poster, merch
 
     category = relationship("Category", back_populates="products")
+

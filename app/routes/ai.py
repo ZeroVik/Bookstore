@@ -1,74 +1,85 @@
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from app.database import get_db
-from app.models.book import Book
-from app.schemas.ai_schema import AIRequest
-import requests
+from app.models.product import Product
+import httpx, json, re
 
 router = APIRouter(prefix="/ai", tags=["AI"])
+OLLAMA_URL = "http://localhost:11434/api/generate"
+MODEL = "llama3:latest"
 
 
-def ask_llama(prompt: str) -> str:
-    """
-    Ask the local Ollama model via HTTP API (fast and local).
-    """
-    try:
-        response = requests.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": "llama3:latest",
-                "prompt": prompt,
-                "stream": False
-            },
-            timeout=30
-        )
-        response.raise_for_status()
-        data = response.json()
-        return data.get("response", "").strip() or "No response from AI."
-
-    except requests.exceptions.Timeout:
-        return "Sorry, the AI took too long to respond."
-    except requests.exceptions.ConnectionError:
-        return "Could not connect to Ollama. Please ensure 'ollama serve' is running."
-    except Exception as e:
-        return f"Unexpected error: {e}"
+def inject_markdown_links(text: str, products: list[Product]) -> str:
+    """Replace product names in AI output with Markdown links."""
+    for p in products:
+        name = p.name.strip()
+        # ✅ Correct path for your frontend
+        link = f"[{name}](http://localhost:5173/products/{p.id})"
+        pattern = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
+        text = pattern.sub(link, text)
+    return text
 
 
-@router.post("/recommend")
-async def recommend_book(request: AIRequest, db: AsyncSession = Depends(get_db)):
-    """
-    Recommend only books that exist in the database,
-    but sound natural and conversational.
-    """
-    query = request.query.lower()
+def clean_spaces(text: str) -> str:
+    """Normalize spaces and punctuation."""
+    text = re.sub(r"\s+([.,!?])", r"\1", text)
+    text = re.sub(r"([.,!?])([A-Za-z])", r"\1 \2", text)
+    text = re.sub(r"\s{2,}", " ", text)
+    return text.strip()
 
-    # Fetch all books
-    result = await db.execute(select(Book))
-    books = result.scalars().all()
 
-    if not books:
-        return {"recommendation": "No books found in the database."}
+@router.post("/recommend/stream")
+async def recommend_product_stream(request: dict, db: AsyncSession = Depends(get_db)):
+    query = request.get("query", "").strip().lower()
+    result = await db.execute(select(Product).options(selectinload(Product.category)))
+    products = result.scalars().all()
 
-    # Build book list for the prompt
-    book_list = [
-        f"{book.title} by {book.author} (Genre: {book.genre})"
-        for book in books if book.title and book.author
-    ]
+    if not products:
+        async def empty_gen():
+            yield "data: No products found in the database.\n\n"
+        return StreamingResponse(empty_gen(), media_type="text/event-stream")
 
-    # Refined prompt: natural tone + strict rule
+    product_list = []
+    for p in products:
+        cat = p.category.name if p.category else "Uncategorized"
+        product_list.append(f"{p.name} (Type: {p.type}, Category: {cat})")
+
     prompt = (
-        f"You are a friendly book advisor. You help users find books from our store.\n\n"
-        f"Here’s the list of ALL books available in the store (you CANNOT use anything else):\n"
-        f"{chr(10).join(book_list)}\n\n"
-        f"The user said: '{query}'\n\n"
-        f"Your job:\n"
-        f"- Pick one or more books ONLY from the list above.\n"
-        f"- Never invent books or mention authors not listed.\n"
-        f"- Speak like a human — friendly, short, and personal (2–3 sentences max).\n"
-        f"- If nothing fits, say: 'Sorry, I couldn’t find anything that matches your taste right now.'\n\n"
-        f"Now reply in a warm, natural way."
+        f"You are Booktopia's AI shopping assistant.\n\n"
+        f"Available products:\n{chr(10).join(product_list)}\n\n"
+        f"User query: '{query}'\n\n"
+        f"Rules:\n"
+        f"- Recommend only items from the list.\n"
+        f"- Never invent names.\n"
+        f"- Use natural, friendly language (2–3 sentences).\n"
+        f"- If nothing matches, say: 'Sorry, I couldn't find anything right now.'\n"
+        f"- Do NOT add unnecessary punctuation between tokens.\n"
     )
 
-    ai_response = ask_llama(prompt)
-    return {"recommendation": ai_response}
+    async def event_stream():
+        full_text = ""
+        async with httpx.AsyncClient(timeout=None) as client:
+            async with client.stream(
+                "POST", OLLAMA_URL,
+                json={"model": MODEL, "prompt": prompt, "stream": True},
+            ) as response:
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        data = json.loads(line)
+                        chunk = data.get("response", "")
+                        if not chunk:
+                            continue
+                        full_text += chunk
+                        cleaned = clean_spaces(full_text)
+                        marked = inject_markdown_links(cleaned, products)
+                        yield f"data: {marked}\n\n"
+                    except Exception:
+                        continue
+        yield "data: [END]\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")

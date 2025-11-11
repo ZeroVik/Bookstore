@@ -6,5 +6,6 @@ class User(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String(255), unique=True, nullable=False)
+    email = Column(String(255), unique=True, nullable=False)
     password = Column(String(255), nullable=False)
-    role = Column(String(50), default="user")  # can be 'user' or 'admin'
+    role = Column(String(50), default="user")  # 'user' or 'admin'

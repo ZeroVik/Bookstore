@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, asc
 from app.database import get_db
 from app.models.category import Category
 from app.schemas.category_schema import CategoryCreate, CategoryOut, CategoryUpdate
@@ -21,7 +21,7 @@ async def add_category(payload: CategoryCreate, db: AsyncSession = Depends(get_d
 
 @router.get("/", response_model=list[CategoryOut])
 async def list_categories(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Category))
+    result = await db.execute(select(Category).order_by(asc(Category.name)))
     return result.scalars().all()
 
 @router.patch("/{category_id}", dependencies=[Depends(admin_required)], response_model=CategoryOut)

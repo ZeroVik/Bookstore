@@ -1,6 +1,9 @@
 from pydantic import BaseModel
 from typing import Optional
 
+from app.schemas.category_schema import CategoryOut
+
+
 class ProductBase(BaseModel):
     name: str
     description: Optional[str] = None
@@ -24,5 +27,6 @@ class ProductUpdate(BaseModel):
 
 class ProductOut(ProductBase):
     id: int
+    category: Optional[CategoryOut] = None
     class Config:
         from_attributes = True

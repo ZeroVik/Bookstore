@@ -29,3 +29,10 @@ async def delete_book(book_id: int, db: AsyncSession = Depends(get_db)):
     await db.delete(book)
     await db.commit()
     return {"message": "Book deleted"}
+
+@router.get("/{book_id}", response_model=BookOut)
+async def get_book(book_id: int, db: AsyncSession = Depends(get_db)):
+    book = await db.get(Book, book_id)
+    if not book:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return book
